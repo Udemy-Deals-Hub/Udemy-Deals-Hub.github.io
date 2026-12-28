@@ -41,7 +41,7 @@ CATEGORIES = {
         "label": "📈 Business & Marketing",
         "tags": "#Business #Marketing #FreeUdemy",
         "keywords": [
-            "marketing", "seo", "excel", "business", "freelanc", "shopify",
+            "marketing", "seo", "excel", "business", "freelance", "shopify",
             "dropshipping", "copywriting", "sales", "finance", "accounting",
             "management", "facebook ads", "google ads", "social media", "power bi",
             "ecommerce", "e-commerce", "entrepreneur", "leadership", "trading", "hr",
