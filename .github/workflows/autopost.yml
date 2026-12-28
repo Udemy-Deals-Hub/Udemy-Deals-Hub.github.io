@@ -2,8 +2,8 @@ name: Auto Post Udemy Courses
 
 on:
   schedule:
-    - cron: "0 */2 * * *" # හැම පැය 2කටම සැරයක් auto-run වෙනවා
-  workflow_dispatch: # අතින් test කරන්න Run බටන් එක
+    - cron: "0 * * * *" # හැම පැයකටම සැරයක් auto-run වෙනවා
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -11,6 +11,7 @@ permissions:
 jobs:
   run-bot:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -27,7 +28,7 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
-        run: python bot.py
+        run: python -u bot.py
 
       - name: Save posted history
         run: |
