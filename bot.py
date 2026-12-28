@@ -84,7 +84,7 @@ def save_posted(posted_list):
 def detect_category(title, extra=""):
     text = f"{title} {extra}".lower()
     for cat_key, cfg in CATEGORIES.items():
-        if any(kw in text for kw in cfg["keywords"]):
+        if any(re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", text) for kw in cfg["keywords"]):
             return cat_key
     return None
 
