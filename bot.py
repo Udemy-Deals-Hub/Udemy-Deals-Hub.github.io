@@ -3,28 +3,17 @@ import json
 import os
 import re
 import time
-from urllib.parse import urljoin
-import feedparser
-import requests
+from urllib.parse import unquote, urljoin
 from bs4 import BeautifulSoup
+from curl_cffi import requests as cffi_requests
+import requests
 
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 CHANNEL_ID = os.environ["CHANNEL_ID"].strip()
 
-FEED_URLS = [
-    "https://coursevania.com/feed/",
-]
-
 POSTED_FILE = "posted.json"
-MAX_POSTS_PER_RUN = 5  # එක run එකකදී උපරිම පෝස්ට් ගණන (testing වලට 3–5 හොඳයි)
-
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/128.0.0.0 Safari/537.36"
-    )
-}
+MAX_POSTS_PER_RUN = 5
+TIMEOUT = 15
 
 CATEGORIES = {
     "tech": {
@@ -34,7 +23,8 @@ CATEGORIES = {
             "python", "javascript", "java", "react", "web", "coding", "programming",
             "ai", "chatgpt", "llm", "machine learning", "data science", "sql", "linux",
             "cyber", "hacking", "aws", "azure", "docker", "flutter", "rust", "c++",
-            "c#", "node", "devops", "html", "css", "android", "ios", "git", "api"
+            "c#", "node", "devops", "html", "css", "android", "ios", "git", "api",
+            "software", "developer", "cloud", "network", "database", "angular", "vue"
         ],
     },
     "design": {
@@ -44,7 +34,7 @@ CATEGORIES = {
             "photoshop", "illustrator", "figma", "ui/ux", "ui ux", "graphic",
             "video editing", "premiere", "after effects", "blender", "3d", "canva",
             "animation", "capcut", "photography", "logo", "design", "davinci",
-            "autocad", "indesign", "lightroom", "drawing"
+            "autocad", "indesign", "lightroom", "drawing", "adobe"
         ],
     },
     "business": {
@@ -54,10 +44,29 @@ CATEGORIES = {
             "marketing", "seo", "excel", "business", "freelanc", "shopify",
             "dropshipping", "copywriting", "sales", "finance", "accounting",
             "management", "facebook ads", "google ads", "social media", "power bi",
-            "ecommerce", "e-commerce", "entrepreneur", "leadership", "trading", "hr"
+            "ecommerce", "e-commerce", "entrepreneur", "leadership", "trading", "hr",
+            "project management", "scrum", "agile", "investing"
         ],
     },
 }
+
+UDEMY_RE = re.compile(
+    r"https?://(?:www\.)?udemy\.com/course/([a-zA-Z0-9_-]+)/?\?[^\"'\s<>]*?couponCode=([a-zA-Z0-9_.-]+)",
+    re.IGNORECASE,
+)
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def fetch(url, allow_redirects=True):
+    return cffi_requests.get(
+        url,
+        impersonate="chrome124",
+        timeout=TIMEOUT,
+        allow_redirects=allow_redirects,
+    )
 
 
 def load_posted():
@@ -72,51 +81,160 @@ def save_posted(posted_list):
         json.dump(posted_list[-1000:], f, indent=2)
 
 
-def detect_category(title, summary=""):
-    text = f"{title} {summary}".lower()
+def detect_category(title, extra=""):
+    text = f"{title} {extra}".lower()
     for cat_key, cfg in CATEGORIES.items():
         if any(kw in text for kw in cfg["keywords"]):
             return cat_key
     return None
 
 
-def get_udemy_slug(udemy_url):
-    match = re.search(r"udemy\.com/course/([^/?#]+)", udemy_url, re.IGNORECASE)
-    return match.group(1).lower() if match else udemy_url
+def extract_clean_udemy_url(raw_text):
+    """Affiliate/redirect wrappers අයින් කරලා පිරිසිදු Udemy coupon link එක හදනවා."""
+    if not raw_text:
+        return None, None
+    text = html.unescape(raw_text)
+    for candidate in (text, unquote(text), unquote(unquote(text))):
+        match = UDEMY_RE.search(candidate)
+        if match:
+            slug, code = match.group(1), match.group(2)
+            return f"https://www.udemy.com/course/{slug}/?couponCode={code}", slug.lower()
+    return None, None
 
 
-def extract_course_details(post_url):
-    resp = requests.get(post_url, headers=HEADERS, timeout=20)
-    resp.raise_for_status()
-    soup = BeautifulSoup(resp.text, "html.parser")
-
-    image_url = None
-    og_image = soup.find("meta", property="og:image")
-    if og_image and og_image.get("content"):
-        image_url = og_image["content"]
-
-    udemy_pattern = re.compile(
-        r"https?://(?:www\.)?udemy\.com/course/[^\s\"'<>]+couponCode=[^\s\"'<>]+",
-        re.IGNORECASE,
+# ---------------------------------------------------------
+# SOURCE 1: Real.Discount Direct JSON API (වේගවත්ම ක්‍රමය)
+# ---------------------------------------------------------
+def scrape_real_discount():
+    courses = []
+    api_url = (
+        "https://www.real.discount/api-web/all-courses/"
+        "?store=Udemy&page=1&per_page=25&orderby=date&free=1&language=English"
     )
-    match = udemy_pattern.search(resp.text)
-    if match:
-        return html.unescape(match.group(0)), image_url
+    log("[Source 1] Fetching Real.Discount JSON API...")
+    try:
+        r = fetch(api_url)
+        if r.status_code != 200:
+            log(f" -> Failed (HTTP {r.status_code})")
+            return courses
+        data = r.json()
+        items = data.get("results", [])
+        log(f" -> Found {len(items)} items")
 
-    for a in soup.find_all("a", href=True):
-        href = urljoin(post_url, a["href"])
-        if any(k in href.lower() for k in ("/out/", "/go/", "coupon", "udemy.com/course")):
-            try:
-                r = requests.get(href, headers=HEADERS, allow_redirects=True, timeout=15)
-                if "udemy.com/course/" in r.url.lower() and "couponcode=" in r.url.lower():
-                    return r.url, image_url
-                nested = udemy_pattern.search(r.text)
-                if nested:
-                    return html.unescape(nested.group(0)), image_url
-            except requests.RequestException:
+        for item in items:
+            if item.get("sale_price", 1) != 0:
                 continue
+            title = (item.get("name") or "").strip()
+            raw_url = item.get("url") or ""
+            udemy_url, slug = extract_clean_udemy_url(raw_url)
+            if not udemy_url or not title:
+                continue
+            courses.append({
+                "title": title,
+                "udemy_url": udemy_url,
+                "slug": slug,
+                "image": item.get("image"),
+                "extra": f"{item.get('category', '')} {item.get('subcategory', '')}",
+            })
+    except Exception as e:
+        log(f" -> Error: {e}")
+    return courses
 
-    return None, image_url
+
+# ---------------------------------------------------------
+# SOURCE 2: DiscUdemy Direct HTML Scraper
+# ---------------------------------------------------------
+def scrape_discudemy():
+    courses = []
+    list_url = "https://www.discudemy.com/all"
+    log("[Source 2] Scraping DiscUdemy HTML...")
+    try:
+        r = fetch(list_url)
+        if r.status_code != 200:
+            log(f" -> Failed (HTTP {r.status_code})")
+            return courses
+        soup = BeautifulSoup(r.text, "html.parser")
+        cards = soup.select("section.card")[:12]
+        log(f" -> Found {len(cards)} cards")
+
+        for card in cards:
+            link_tag = card.select_one("a.card-header")
+            if not link_tag or not link_tag.get("href"):
+                continue
+            title = link_tag.get_text(strip=True)
+            href = link_tag["href"].rstrip("/")
+            page_slug = href.split("/")[-1]
+
+            img_tag = card.select_one("amp-img, img")
+            image = img_tag.get("src") if img_tag else None
+
+            try:
+                go_resp = fetch(f"https://www.discudemy.com/go/{page_slug}")
+                udemy_url, slug = extract_clean_udemy_url(go_resp.text)
+                if udemy_url:
+                    courses.append({
+                        "title": title,
+                        "udemy_url": udemy_url,
+                        "slug": slug,
+                        "image": image,
+                        "extra": "",
+                    })
+            except Exception:
+                continue
+    except Exception as e:
+        log(f" -> Error: {e}")
+    return courses
+
+
+# ---------------------------------------------------------
+# SOURCE 3: UdemyFreebies Direct HTML Scraper
+# ---------------------------------------------------------
+def scrape_udemyfreebies():
+    courses = []
+    list_url = "https://www.udemyfreebies.com/free-udemy-courses"
+    log("[Source 3] Scraping UdemyFreebies HTML...")
+    try:
+        r = fetch(list_url)
+        if r.status_code != 200:
+            log(f" -> Failed (HTTP {r.status_code})")
+            return courses
+        soup = BeautifulSoup(r.text, "html.parser")
+        cards = soup.select(".theme-block")[:12]
+        log(f" -> Found {len(cards)} cards")
+
+        for card in cards:
+            link_tag = card.select_one("h4 a, a.theme-img")
+            if not link_tag or not link_tag.get("href"):
+                continue
+            title_tag = card.select_one("h4")
+            title = title_tag.get_text(strip=True) if title_tag else link_tag.get_text(strip=True)
+            detail_url = urljoin(list_url, link_tag["href"])
+
+            img_tag = card.select_one("img")
+            image = img_tag.get("src") if img_tag else None
+
+            try:
+                detail_resp = fetch(detail_url)
+                udemy_url, slug = extract_clean_udemy_url(detail_resp.text)
+                if not udemy_url:
+                    detail_soup = BeautifulSoup(detail_resp.text, "html.parser")
+                    out_link = detail_soup.select_one("a[href*='/out/']")
+                    if out_link:
+                        out_resp = fetch(urljoin(detail_url, out_link["href"]))
+                        udemy_url, slug = extract_clean_udemy_url(out_resp.url)
+                if udemy_url:
+                    courses.append({
+                        "title": title,
+                        "udemy_url": udemy_url,
+                        "slug": slug,
+                        "image": image,
+                        "extra": "",
+                    })
+            except Exception:
+                continue
+    except Exception as e:
+        log(f" -> Error: {e}")
+    return courses
 
 
 def send_to_telegram(title, udemy_url, category_key, image_url=None):
@@ -146,11 +264,11 @@ def send_to_telegram(title, udemy_url, category_key, image_url=None):
                 "parse_mode": "HTML",
                 "reply_markup": reply_markup,
             },
-            timeout=20,
+            timeout=15,
         )
         if r.ok:
             return True
-        print(f"sendPhoto failed ({r.status_code}): {r.text} — falling back to sendMessage")
+        log(f" -> sendPhoto failed ({r.status_code}), falling back to sendMessage")
 
     r = requests.post(
         f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
@@ -161,7 +279,7 @@ def send_to_telegram(title, udemy_url, category_key, image_url=None):
             "reply_markup": reply_markup,
             "disable_web_page_preview": False,
         },
-        timeout=20,
+        timeout=15,
     )
     if not r.ok:
         raise RuntimeError(f"Telegram API error ({r.status_code}): {r.text}")
@@ -173,61 +291,36 @@ def main():
     posted_set = set(posted)
     sent_count = 0
 
-    for feed_url in FEED_URLS:
+    scrapers = [scrape_real_discount, scrape_discudemy, scrape_udemyfreebies]
+
+    for scraper in scrapers:
         if sent_count >= MAX_POSTS_PER_RUN:
             break
 
-        print(f"Checking feed: {feed_url}")
-        try:
-            resp = requests.get(feed_url, headers=HEADERS, timeout=20)
-            resp.raise_for_status()
-            feed = feedparser.parse(resp.text)
-            print(f"Found {len(feed.entries)} entries")
-        except Exception as e:
-            print(f"Feed error ({feed_url}): {e}")
-            continue
-
-        for entry in feed.entries:
+        courses = scraper()
+        for c in courses:
             if sent_count >= MAX_POSTS_PER_RUN:
                 break
 
-            post_url = entry.get("link", "").strip()
-            title = entry.get("title", "").strip()
-            summary = entry.get("summary", "")
-
-            if not post_url or post_url in posted_set:
+            if c["slug"] in posted_set:
                 continue
 
-            category = detect_category(title, summary)
+            category = detect_category(c["title"], c.get("extra", ""))
             if not category:
                 continue
 
             try:
-                udemy_url, image_url = extract_course_details(post_url)
-                if not udemy_url:
-                    print(f"Skipping (no Udemy coupon link): {title}")
-                    posted.append(post_url)
-                    posted_set.add(post_url)
-                    continue
-
-                slug = get_udemy_slug(udemy_url)
-                if slug in posted_set:
-                    posted.append(post_url)
-                    posted_set.add(post_url)
-                    continue
-
-                send_to_telegram(title, udemy_url, category, image_url)
-                print(f"[{category.upper()}] Posted: {title}")
-
-                posted.extend([post_url, slug])
-                posted_set.update([post_url, slug])
+                send_to_telegram(c["title"], c["udemy_url"], category, c.get("image"))
+                log(f" -> POSTED [{category.upper()}]: {c['title']}")
+                posted.append(c["slug"])
+                posted_set.add(c["slug"])
                 sent_count += 1
-                time.sleep(3)
+                time.sleep(2)
             except Exception as e:
-                print(f"Error on '{title}': {e}")
+                log(f" -> Telegram Error on '{c['title']}': {e}")
 
     save_posted(posted)
-    print(f"Run finished. Total posted: {sent_count}")
+    log(f"Run finished. Total posted: {sent_count}")
 
 
 if __name__ == "__main__":
