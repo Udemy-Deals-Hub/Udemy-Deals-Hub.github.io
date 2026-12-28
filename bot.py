@@ -17,7 +17,8 @@ CHANNEL_ID = os.environ["CHANNEL_ID"].strip()
 
 BRAND_NAME = "Udemy Deals Hub"  # පෝස්ට් එකේ යටින් පේන Brand නම
 POSTED_FILE = "posted.json"
-MAX_POSTS_PER_RUN = 10          # එක run එකකදී යවන උපරිම පෝස්ට් ගණන
+MAX_POSTS_PER_RUN = 5           # එක run එකකදී යවන උපරිම පෝස්ට් ගණන (anti-spam)
+POST_DELAY_SECONDS = 5          # පෝස්ට් 2ක් අතර පරතරය (තත්පර)
 MAX_ITEMS_PER_SOURCE = 15       # එක සයිට් එකකින් check කරන අලුත්ම කෝස් ගණන
 TIMEOUT = 12
 
@@ -61,9 +62,12 @@ def clean_text(raw_text):
 
 def clean_description(raw_desc, title=""):
     text = clean_text(raw_desc)
-    # WordPress excerpts වල අගට එන [...] / Read More කෑලි අයින් කරනවා
-    text = re.sub(r"\s*(\[\u2026\]|\[\.\.\.\]|\u2026|read more|continue reading)\s*$", "", text, flags=re.IGNORECASE).strip()
-    # Description එක title එකම ආයෙත් repeat වෙලා නම් අයින් කරනවා
+    text = re.sub(
+        r"\s*(\[\u2026\]|\[\.\.\.\]|\u2026|read more|continue reading)\s*$",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip()
     if title and text.lower() == title.lower():
         return ""
     if len(text) < 20:
@@ -122,12 +126,10 @@ def extract_from_detail_page(post_url, fallback_image=None, fallback_desc="", ti
         if meta_desc and meta_desc.get("content"):
             desc = clean_description(meta_desc["content"], title)
 
-    # 1. කෙලින්ම HTML ඇතුළේ Udemy coupon link එක තියෙනවාද බලන්න
     udemy_url, slug = extract_clean_udemy_url(resp.text)
     if udemy_url:
         return udemy_url, slug, image_url, desc
 
-    # 2. Enroll / Get Coupon / out.php redirect බටන් ටික පරීක්ෂා කරන්න
     post_host = urlparse(post_url).netloc.lower()
     candidates = []
     seen = set()
@@ -141,7 +143,6 @@ def extract_from_detail_page(post_url, fallback_image=None, fallback_desc="", ti
         btn_text = a.get_text(" ", strip=True).lower()
         classes = " ".join(a.get("class") or []).lower()
 
-        # CouponScorpion වගේ out.php?go=base64 ලින්ක්ස් decode කරලා බලන්න
         qs = parse_qs(urlparse(href).query)
         for param_key in ("go", "url", "u", "murl", "link"):
             for val in qs.get(param_key, []):
@@ -164,7 +165,6 @@ def extract_from_detail_page(post_url, fallback_image=None, fallback_desc="", ti
             seen.add(href)
             candidates.append(href)
 
-    # උපරිම redirect ලින්ක්ස් 3ක් විතරක් follow කරන්න (timeout වීම වළක්වන්න)
     for href in candidates[:3]:
         try:
             r = fetch(href, allow_redirects=True)
@@ -187,7 +187,6 @@ def scrape_wp_site(site_name, base_url, posted_set):
     base_url = base_url.rstrip("/")
     log(f"[{site_name}] Fetching posts...")
 
-    # 1. මුලින් WordPress REST API එකෙන් ගන්න උත්සාහ කරනවා
     api_url = f"{base_url}/wp-json/wp/v2/posts?per_page={MAX_ITEMS_PER_SOURCE}&_embed"
     try:
         r = fetch(api_url)
@@ -237,7 +236,6 @@ def scrape_wp_site(site_name, base_url, posted_set):
     except Exception as e:
         log(f" -> WP API error ({e}), switching to HTML...")
 
-    # 2. WP API වැඩ නැත්නම් කෙලින්ම Homepage HTML scrape කරනවා
     try:
         r = fetch(base_url + "/")
         if r.status_code != 200:
@@ -395,16 +393,14 @@ def scrape_real_discount(posted_set):
 
 
 # =========================================================
-# TELEGRAM POST DESIGN & DELIVERY
+# TELEGRAM POST DESIGN & SMART SILENT DELIVERY
 # =========================================================
-def send_to_telegram(title, udemy_url, image_url=None, description=""):
+def send_to_telegram(title, udemy_url, image_url=None, description="", silent=False):
     safe_title = html.escape(trim_text(title, 140))
 
-    # Udemy link එකෙන් කූපන් කෝඩ් එක auto extract කරගන්නවා
     qs = parse_qs(urlparse(udemy_url).query)
     coupon_code = next((v[0] for k, v in qs.items() if k.lower() == "couponcode" and v), "")
 
-    # Description එකක් තියෙනවා නම් ඒක quote card එකට දානවා; නැත්නම් clean fallback එකක්
     clean_desc = trim_text(description, 155)
     if clean_desc:
         quote_box = f"<blockquote>{html.escape(clean_desc)}</blockquote>"
@@ -436,7 +432,6 @@ def send_to_telegram(title, udemy_url, image_url=None, description=""):
         f"{footer}"
     )
 
-    # Interactive 2-Row Button Layout
     buttons = [
         [{"text": "🚀 Claim Free Course", "url": udemy_url}]
     ]
@@ -459,6 +454,7 @@ def send_to_telegram(title, udemy_url, image_url=None, description=""):
                 "caption": caption,
                 "parse_mode": "HTML",
                 "reply_markup": reply_markup,
+                "disable_notification": silent,
             },
             timeout=15,
         )
@@ -474,6 +470,7 @@ def send_to_telegram(title, udemy_url, image_url=None, description=""):
             "parse_mode": "HTML",
             "reply_markup": reply_markup,
             "disable_web_page_preview": True,
+            "disable_notification": silent,
         },
         timeout=15,
     )
@@ -508,14 +505,18 @@ def main():
             if c["slug"] in posted_set:
                 continue
 
+            is_silent = sent_count > 0  # පළවෙනි පෝස්ට් එක විතරක් සද්දෙත් එක්ක, අනිත් ටික silent
+
             try:
                 send_to_telegram(
                     c["title"],
                     c["udemy_url"],
                     c.get("image"),
                     c.get("desc", ""),
+                    silent=is_silent,
                 )
-                log(f" -> POSTED ({c['source']}): {c['title']}")
+                mode = "SILENT" if is_silent else "NOTIFY"
+                log(f" -> POSTED [{mode}] ({c['source']}): {c['title']}")
 
                 posted.append(c["slug"])
                 posted_set.add(c["slug"])
@@ -524,7 +525,7 @@ def main():
                     posted_set.add(c["post_url"])
 
                 sent_count += 1
-                time.sleep(2.5)
+                time.sleep(POST_DELAY_SECONDS)
             except Exception as e:
                 log(f" -> Telegram Error on '{c['title']}': {e}")
 
