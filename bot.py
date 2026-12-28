@@ -3,19 +3,20 @@ import json
 import os
 import re
 import time
+from urllib.parse import urljoin
 import feedparser
 import requests
 from bs4 import BeautifulSoup
 
-BOT_TOKEN = os.environ["BOT_TOKEN"]
+BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
+CHANNEL_ID = os.environ["CHANNEL_ID"].strip()
 
-# Source RSS Feeds (අවශ්‍ය නම් තව coupon sites වල RSS links මෙතනට එකතු කරන්න)
 FEED_URLS = [
     "https://coursevania.com/feed/",
 ]
 
 POSTED_FILE = "posted.json"
-MAX_POSTS_PER_CHANNEL = 3  # එක run එකකදී එක චැනල් එකකට උපරිම පෝස්ට් 3යි
+MAX_POSTS_PER_RUN = 5  # එක run එකකදී උපරිම පෝස්ට් ගණන (testing වලට 3–5 හොඳයි)
 
 HEADERS = {
     "User-Agent": (
@@ -25,11 +26,10 @@ HEADERS = {
     )
 }
 
-# චැනල් 3 සහ ඒවාට අදාළ Keywords
-CHANNELS = {
+CATEGORIES = {
     "tech": {
-        "chat_id": os.environ.get("CHANNEL_TECH", "").strip(),
-        "tag": "#Tech #Coding #AI",
+        "label": "💻 Tech, Coding & AI",
+        "tags": "#Tech #Coding #AI #FreeUdemy",
         "keywords": [
             "python", "javascript", "java", "react", "web", "coding", "programming",
             "ai", "chatgpt", "llm", "machine learning", "data science", "sql", "linux",
@@ -38,8 +38,8 @@ CHANNELS = {
         ],
     },
     "design": {
-        "chat_id": os.environ.get("CHANNEL_DESIGN", "").strip(),
-        "tag": "#Design #Creative",
+        "label": "🎨 Design & Creative",
+        "tags": "#Design #Creative #FreeUdemy",
         "keywords": [
             "photoshop", "illustrator", "figma", "ui/ux", "ui ux", "graphic",
             "video editing", "premiere", "after effects", "blender", "3d", "canva",
@@ -48,8 +48,8 @@ CHANNELS = {
         ],
     },
     "business": {
-        "chat_id": os.environ.get("CHANNEL_BUSINESS", "").strip(),
-        "tag": "#Business #Marketing",
+        "label": "📈 Business & Marketing",
+        "tags": "#Business #Marketing #FreeUdemy",
         "keywords": [
             "marketing", "seo", "excel", "business", "freelanc", "shopify",
             "dropshipping", "copywriting", "sales", "finance", "accounting",
@@ -74,16 +74,14 @@ def save_posted(posted_list):
 
 def detect_category(title, summary=""):
     text = f"{title} {summary}".lower()
-    for cat_name, config in CHANNELS.items():
-        if not config["chat_id"]:
-            continue
-        if any(kw in text for kw in config["keywords"]):
-            return cat_name
+    for cat_key, cfg in CATEGORIES.items():
+        if any(kw in text for kw in cfg["keywords"]):
+            return cat_key
     return None
 
 
 def get_udemy_slug(udemy_url):
-    match = re.search(r"udemy\.com/course/([^/?#]+)", udemy_url)
+    match = re.search(r"udemy\.com/course/([^/?#]+)", udemy_url, re.IGNORECASE)
     return match.group(1).lower() if match else udemy_url
 
 
@@ -98,18 +96,19 @@ def extract_course_details(post_url):
         image_url = og_image["content"]
 
     udemy_pattern = re.compile(
-        r"https?://(?:www\.)?udemy\.com/course/[^\s\"'<>]+couponCode=[^\s\"'<>]+"
+        r"https?://(?:www\.)?udemy\.com/course/[^\s\"'<>]+couponCode=[^\s\"'<>]+",
+        re.IGNORECASE,
     )
     match = udemy_pattern.search(resp.text)
     if match:
         return html.unescape(match.group(0)), image_url
 
     for a in soup.find_all("a", href=True):
-        href = a["href"]
+        href = urljoin(post_url, a["href"])
         if any(k in href.lower() for k in ("/out/", "/go/", "coupon", "udemy.com/course")):
             try:
                 r = requests.get(href, headers=HEADERS, allow_redirects=True, timeout=15)
-                if "udemy.com/course/" in r.url and "couponCode=" in r.url:
+                if "udemy.com/course/" in r.url.lower() and "couponcode=" in r.url.lower():
                     return r.url, image_url
                 nested = udemy_pattern.search(r.text)
                 if nested:
@@ -120,13 +119,15 @@ def extract_course_details(post_url):
     return None, image_url
 
 
-def send_to_telegram(chat_id, title, udemy_url, tags, image_url=None):
+def send_to_telegram(title, udemy_url, category_key, image_url=None):
+    cfg = CATEGORIES[category_key]
     safe_title = html.escape(title)
     caption = (
+        f"{cfg['label']}\n\n"
         f"🎓 <b>{safe_title}</b>\n\n"
         f"💰 <b>Price:</b> FREE (100% Off Coupon)\n"
         f"⏳ <i>Limited time / enrollments — grab it fast!</i>\n\n"
-        f"{tags}"
+        f"{cfg['tags']}"
     )
 
     reply_markup = {
@@ -139,7 +140,7 @@ def send_to_telegram(chat_id, title, udemy_url, tags, image_url=None):
         r = requests.post(
             f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
             json={
-                "chat_id": chat_id,
+                "chat_id": CHANNEL_ID,
                 "photo": image_url,
                 "caption": caption,
                 "parse_mode": "HTML",
@@ -149,11 +150,12 @@ def send_to_telegram(chat_id, title, udemy_url, tags, image_url=None):
         )
         if r.ok:
             return True
+        print(f"sendPhoto failed ({r.status_code}): {r.text} — falling back to sendMessage")
 
     r = requests.post(
         f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
         json={
-            "chat_id": chat_id,
+            "chat_id": CHANNEL_ID,
             "text": caption,
             "parse_mode": "HTML",
             "reply_markup": reply_markup,
@@ -161,26 +163,34 @@ def send_to_telegram(chat_id, title, udemy_url, tags, image_url=None):
         },
         timeout=20,
     )
-    r.raise_for_status()
+    if not r.ok:
+        raise RuntimeError(f"Telegram API error ({r.status_code}): {r.text}")
     return True
 
 
 def main():
     posted = load_posted()
     posted_set = set(posted)
-    sent_per_channel = {cat: 0 for cat in CHANNELS}
+    sent_count = 0
 
     for feed_url in FEED_URLS:
+        if sent_count >= MAX_POSTS_PER_RUN:
+            break
+
         print(f"Checking feed: {feed_url}")
         try:
             resp = requests.get(feed_url, headers=HEADERS, timeout=20)
             resp.raise_for_status()
             feed = feedparser.parse(resp.text)
+            print(f"Found {len(feed.entries)} entries")
         except Exception as e:
             print(f"Feed error ({feed_url}): {e}")
             continue
 
         for entry in feed.entries:
+            if sent_count >= MAX_POSTS_PER_RUN:
+                break
+
             post_url = entry.get("link", "").strip()
             title = entry.get("title", "").strip()
             summary = entry.get("summary", "")
@@ -192,12 +202,10 @@ def main():
             if not category:
                 continue
 
-            if sent_per_channel[category] >= MAX_POSTS_PER_CHANNEL:
-                continue
-
             try:
                 udemy_url, image_url = extract_course_details(post_url)
                 if not udemy_url:
+                    print(f"Skipping (no Udemy coupon link): {title}")
                     posted.append(post_url)
                     posted_set.add(post_url)
                     continue
@@ -208,19 +216,18 @@ def main():
                     posted_set.add(post_url)
                     continue
 
-                cfg = CHANNELS[category]
-                send_to_telegram(cfg["chat_id"], title, udemy_url, cfg["tag"], image_url)
+                send_to_telegram(title, udemy_url, category, image_url)
                 print(f"[{category.upper()}] Posted: {title}")
 
                 posted.extend([post_url, slug])
                 posted_set.update([post_url, slug])
-                sent_per_channel[category] += 1
+                sent_count += 1
                 time.sleep(3)
             except Exception as e:
                 print(f"Error on '{title}': {e}")
 
     save_posted(posted)
-    print("Run finished:", sent_per_channel)
+    print(f"Run finished. Total posted: {sent_count}")
 
 
 if __name__ == "__main__":
