@@ -2,8 +2,12 @@ name: Auto Post Udemy Courses
 
 on:
   schedule:
-    - cron: "0 * * * *" # හැම පැයකටම සැරයක් auto-run වෙනවා
+    - cron: "*/30 * * * *" # හැම විනාඩි 30කටම සැරයක් auto-run වෙනවා
   workflow_dispatch:
+
+concurrency:
+  group: autopost-udemy-bot
+  cancel-in-progress: false
 
 permissions:
   contents: write

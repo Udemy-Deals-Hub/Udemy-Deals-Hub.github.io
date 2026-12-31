@@ -1,4 +1,5 @@
 import base64
+from datetime import datetime, timezone
 import html
 import json
 import os
@@ -20,12 +21,127 @@ POSTED_FILE = "posted.json"
 MAX_POSTS_PER_RUN = 5           # එක run එකකදී යවන උපරිම පෝස්ට් ගණන (anti-spam)
 POST_DELAY_SECONDS = 5          # පෝස්ට් 2ක් අතර පරතරය (තත්පර)
 MAX_ITEMS_PER_SOURCE = 15       # එක සයිට් එකකින් check කරන අලුත්ම කෝස් ගණන
+MAX_POST_AGE_HOURS = 24         # මේ පැය ගණනට වඩා පරණ කෝස් skip කරනවා (expired chance අඩු කරන්න)
+MAX_HASHTAGS = 6                # Telegram SEO hashtag සීමාව (spam නොවෙන්න)
+TELEGRAM_CAPTION_LIMIT = 1024   # Telegram sendPhoto caption උපරිම අක්ෂර ගණන
 TIMEOUT = 12
+
+GENERIC_CATEGORY_SLUGS = {
+    "uncategorized",
+    "100-off-coupons",
+    "free-courses",
+    "free-udemy-courses",
+    "udemy",
+    "udemy-coupons",
+    "udemy-free-courses",
+    "coupons",
+    "all-courses",
+    "other",
+}
+
+TOPIC_HASHTAGS = [
+    (r"\bpython\b", "Python"),
+    (r"\bjavascript\b", "JavaScript"),
+    (r"\btypescript\b", "TypeScript"),
+    (r"\breact(?:\.?js)?\b", "React"),
+    (r"\bnext\.?js\b", "NextJS"),
+    (r"\bnode\.?js\b", "NodeJS"),
+    (r"\bdjango\b", "Django"),
+    (r"\bflask\b", "Flask"),
+    (r"\bflutter\b", "Flutter"),
+    (r"\bkotlin\b", "Kotlin"),
+    (r"\bswift\b", "Swift"),
+    (r"\bphp\b", "PHP"),
+    (r"\bcodeigniter\b", "CodeIgniter"),
+    (r"\blaravel\b", "Laravel"),
+    (r"\bjava\b", "Java"),
+    (r"\bc\+\+(?!\w)|\bcpp\b", "Cpp"),
+    (r"\bc#(?!\w)|\bcsharp\b", "CSharp"),
+    (r"\bgolang\b", "Golang"),
+    (r"\brust\b", "Rust"),
+    (r"\bhtml5?\b", "HTML"),
+    (r"\bcss3?\b", "CSS"),
+    (r"\bsql\b|\bmysql\b|\bpostgresql\b", "SQL"),
+    (r"\bmongodb\b", "MongoDB"),
+    (r"\bgit\b|\bgithub\b", "Git"),
+    (r"\blinux\b", "Linux"),
+    (r"\baws\b|amazon web services", "AWS"),
+    (r"\bazure\b|\baz-?\d{3}\b|\bdp-?\d{3}\b|\bpl-?\d{3}\b", "Azure"),
+    (r"\bgcp\b|google cloud|vertex ai", "GoogleCloud"),
+    (r"\bdocker\b", "Docker"),
+    (r"\bkubernetes\b|\bk8s\b", "Kubernetes"),
+    (r"\bdevops\b", "DevOps"),
+    (r"\bterraform\b", "Terraform"),
+    (r"\bgenerative\s*ai\b|\bgen\s*ai\b", "GenerativeAI"),
+    (r"\bchatgpt\b|\bopenai\b", "ChatGPT"),
+    (r"\bdeepseek\b", "DeepSeek"),
+    (r"\b(?:ai\s+agents?|agentic\s+ai|crewai)\b", "AIAgents"),
+    (r"\bai\s+workflow|\bprompt\s+engineering\b", "PromptEngineering"),
+    (r"\belevenlabs\b", "ElevenLabs"),
+    (r"\bheygen\b", "HeyGen"),
+    (r"\bgoogle\s+veo\b|\bveo\s*\d", "GoogleVeo"),
+    (r"\bmachine\s+learning\b", "MachineLearning"),
+    (r"\bdeep\s+learning\b", "DeepLearning"),
+    (r"\bdata\s+science\b", "DataScience"),
+    (r"\bdata\s+analys(?:is|t|tics)\b", "DataAnalytics"),
+    (r"\bartificial\s+intelligence\b|\bai\b", "AI"),
+    (r"\bcyber\s*security\b|\binformation\s+security\b|\bsecops\b", "CyberSecurity"),
+    (r"\bethical\s+hacking\b|\bpenetration\s+test", "EthicalHacking"),
+    (r"\b(?:cissp|cism|crisc|soc\s*2|iso\s*\/?\s*iec\s*\d+|iso\s*\d{4,5})\b|\bcysa\+?(?!\w)", "InfoSec"),
+    (r"\bcomptia\b", "CompTIA"),
+    (r"\bexcel\b", "Excel"),
+    (r"\bpower\s*bi\b", "PowerBI"),
+    (r"\btableau\b", "Tableau"),
+    (r"\bgoogle\s+docs\b|\bgoogle\s+sheets\b|\bgoogle\s+workspace\b", "GoogleWorkspace"),
+    (r"\bfigma\b", "Figma"),
+    (r"\bui\s*\/?\s*ux\b", "UIUX"),
+    (r"\bcanva\b", "Canva"),
+    (r"\bphotoshop\b", "Photoshop"),
+    (r"\bpremiere\s+pro\b|\bfilmora\b|\bvideo\s+edit", "VideoEditing"),
+    (r"\bgraphic\s+design\b", "GraphicDesign"),
+    (r"\bwhiteboard\b|\banimation\b", "Animation"),
+    (r"\bdigital\s+marketing\b|\badvertising\b", "DigitalMarketing"),
+    (r"\bseo\b|search engine optimization", "SEO"),
+    (r"\bgoogle\s+ads\b|\bgoogle\s+tag\s+manager\b", "GoogleAds"),
+    (r"\bsocial\s+media\b", "SocialMedia"),
+    (r"\bshopify\b|\bdropshipping\b|\be-?commerce\b", "Ecommerce"),
+    (r"\bcapm\b", "CAPM"),
+    (r"\bpmp\b", "PMP"),
+    (r"\bproject\s+management\b|\bproject\s+governance\b", "ProjectManagement"),
+    (r"\bagile\b|\bscrum\b", "Agile"),
+    (r"\bcfa\b|\bfinance\b|\baccounting\b|\bfinancial\b", "Finance"),
+    (r"\bforex\b|\btrading\b", "Trading"),
+    (r"\bproductivity\b|\btimeboxing\b", "Productivity"),
+    (r"\bweb\s+dev(?:elopment|eloper)?\b", "WebDevelopment"),
+    (r"\bcloud\s+computing\b", "CloudComputing"),
+    (r"\bpractice\s+(?:tests?|exams?)\b|\bmock\s+exams?\b|\bquestion\s+bank\b", "PracticeTests"),
+    (r"\bcertif(?:ied|ication|icate)\b|\bexam\s+prep\b", "Certification"),
+]
 
 UDEMY_RE = re.compile(
     r"https?://(?:www\.)?udemy\.com/course/([a-zA-Z0-9_-]+)/?\?[^\"'\s<>]{0,300}?couponCode=([a-zA-Z0-9_.-]+)",
     re.IGNORECASE,
 )
+
+EXPIRED_RE = re.compile(
+    r"(?:"
+    r"\b(?:coupon|deal|offer|promo)\s+(?:has\s+|is\s+)?(?:expired|ended)\b|"
+    r"[\[(]\s*expired\s*[\])]|"
+    r"^\s*expired\b|"
+    r"\bno\s+longer\s+(?:available|free|valid)\b|"
+    r"\bout\s+of\s+stock\b|"
+    r"\bsold\s+out\b"
+    r")",
+    re.IGNORECASE,
+)
+
+EXPIRED_TERM_SLUGS = {
+    "expired",
+    "ended",
+    "offer-expired",
+    "deal-expired",
+    "coupon-expired",
+}
 
 
 def log(msg):
@@ -68,6 +184,14 @@ def clean_description(raw_desc, title=""):
         text,
         flags=re.IGNORECASE,
     ).strip()
+    # StudyBullet excerpt වල එන "⏱️ Length..." / "What you will learn..." වගේ අග කොටස් අයින් කරනවා
+    m = re.search(
+        r"(?:\s*[⏱⏳🕒]\uFE0F?\s*length\b|\s+length\s*:|\s+what you will learn\b|\s+course curriculum\b|\s+requirements\s*:)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m and m.start() >= 40:
+        text = text[:m.start()].rstrip(" .,;:-–—|")
     if title and text.lower() == title.lower():
         return ""
     if len(text) < 20:
@@ -88,6 +212,181 @@ def try_decode_base64(val):
         return base64.b64decode(padded).decode("utf-8", errors="ignore")
     except Exception:
         return ""
+
+
+def parse_datetime_utc(raw_value):
+    """ISO, Real.Discount space-separated, හෝ epoch timestamp UTC datetime බවට හරවනවා."""
+    if raw_value in (None, ""):
+        return None
+    if isinstance(raw_value, (int, float)):
+        ts = float(raw_value)
+        if ts > 1e12:  # milliseconds
+            ts /= 1000.0
+        try:
+            return datetime.fromtimestamp(ts, tz=timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            return None
+
+    text = str(raw_value).strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+
+    dt = None
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+            try:
+                dt = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def is_post_too_old(raw_date, max_age_hours=MAX_POST_AGE_HOURS):
+    dt = parse_datetime_utc(raw_date)
+    if dt is None:
+        return False
+    age_seconds = (datetime.now(timezone.utc) - dt).total_seconds()
+    return age_seconds > max_age_hours * 3600
+
+
+def is_past_expiration(raw_end_date):
+    dt = parse_datetime_utc(raw_end_date)
+    if dt is None:
+        return False
+    return dt <= datetime.now(timezone.utc)
+
+
+def is_marked_expired(*texts):
+    return any(EXPIRED_RE.search(str(t)) for t in texts if t)
+
+
+def is_truthy_flag(val):
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    return str(val or "").strip().lower() in ("1", "true", "yes", "expired")
+
+
+def is_free_price(val):
+    if val in (None, ""):
+        return False
+    try:
+        return float(val) == 0.0
+    except (TypeError, ValueError):
+        return False
+
+
+def is_wp_post_expired(post, title="", desc=""):
+    status = str(post.get("status") or "").strip().lower()
+    if status and status != "publish":
+        return True
+    if is_marked_expired(title, desc):
+        return True
+
+    term_groups = post.get("_embedded", {}).get("wp:term") or []
+    for group in term_groups:
+        if not isinstance(group, list):
+            continue
+        for term in group:
+            if not isinstance(term, dict):
+                continue
+            slug = str(term.get("slug") or "").strip().lower()
+            name = str(term.get("name") or "").strip().lower()
+            if slug in EXPIRED_TERM_SLUGS or name in EXPIRED_TERM_SLUGS:
+                return True
+    return False
+
+
+def extract_wp_category(post):
+    """WordPress _embedded wp:term වලින් ප්‍රධාන category නම ගන්නවා."""
+    term_groups = post.get("_embedded", {}).get("wp:term") or []
+    for group in term_groups:
+        if not isinstance(group, list):
+            continue
+        for term in group:
+            if not isinstance(term, dict):
+                continue
+            if term.get("taxonomy") and term.get("taxonomy") != "category":
+                continue
+            slug = str(term.get("slug") or "").strip().lower()
+            name = clean_text(term.get("name") or "")
+            if not name or slug in GENERIC_CATEGORY_SLUGS or name.lower() in GENERIC_CATEGORY_SLUGS:
+                continue
+            if slug in EXPIRED_TERM_SLUGS:
+                continue
+            return name
+    return ""
+
+
+def format_original_price(val):
+    if val in (None, ""):
+        return ""
+    try:
+        price = float(val)
+    except (TypeError, ValueError):
+        return ""
+    if price <= 0:
+        return ""
+    return f"${price:.2f}"
+
+
+def to_hashtag(text):
+    words = re.findall(r"[A-Za-z0-9]+", str(text or ""))
+    if not words:
+        return ""
+    tag = "".join(w if w.isupper() and len(w) <= 5 else w.capitalize() for w in words)
+    tag = tag[:28]
+    if not tag or not tag[0].isalpha() or len(tag) < 2:
+        return ""
+    return tag
+
+
+def build_hashtags(title, category="", subcategory="", max_tags=MAX_HASHTAGS):
+    """Telegram search සහ Google t.me/s/ SEO සඳහා අදාළ hashtags 4-6ක් හදනවා."""
+    tags = ["FreeUdemyCourse", "UdemyCoupon"]
+    seen = {t.lower() for t in tags}
+
+    search_blob = f"{title} {category} {subcategory}".strip()
+    for pattern, tag in TOPIC_HASHTAGS:
+        if len(tags) >= max_tags:
+            break
+        if re.search(pattern, search_blob, re.IGNORECASE):
+            key = tag.lower()
+            if key not in seen:
+                tags.append(tag)
+                seen.add(key)
+
+    for raw_cat in (category, subcategory):
+        if len(tags) >= max_tags:
+            break
+        if not raw_cat:
+            continue
+        cat_slug = re.sub(r"[^a-z0-9]+", "-", raw_cat.lower()).strip("-")
+        if cat_slug in GENERIC_CATEGORY_SLUGS:
+            continue
+        tag = to_hashtag(raw_cat)
+        if tag and tag.lower() not in seen:
+            tags.append(tag)
+            seen.add(tag.lower())
+
+    return " ".join(f"#{t}" for t in tags[:max_tags])
+
+
+def caption_plain_length(html_caption):
+    """HTML tags අයින් කරලා unescape කරපු Telegram caption අක්ෂර ගණන."""
+    plain = re.sub(r"<[^>]+>", "", html_caption)
+    return len(html.unescape(plain))
 
 
 def extract_clean_udemy_url(raw_text):
@@ -167,6 +466,16 @@ def extract_from_detail_page(post_url, fallback_image=None, fallback_desc="", ti
 
     for href in candidates[:3]:
         try:
+            # මුලින් redirect එක follow නොකර Location header එක බලනවා (Udemy Cloudflare hit වෙන්නේ නෑ)
+            r = fetch(href, allow_redirects=False)
+            location = r.headers.get("location") or r.headers.get("Location")
+            if location:
+                next_url = urljoin(href, location.strip())
+                u, s = extract_clean_udemy_url(next_url)
+                if u:
+                    return u, s, image_url, desc
+                href = next_url
+
             r = fetch(href, allow_redirects=True)
             u, s = extract_clean_udemy_url(r.url)
             if not u:
@@ -192,10 +501,17 @@ def scrape_wp_site(site_name, base_url, posted_set):
         r = fetch(api_url)
         if r.status_code == 200 and r.text.strip().startswith("["):
             posts = r.json()
+            skipped_old = 0
+            skipped_expired = 0
             log(f" -> WP API returned {len(posts)} posts")
             for post in posts:
                 post_url = (post.get("link") or "").strip()
                 if not post_url or post_url in posted_set:
+                    continue
+
+                raw_date = post.get("date_gmt") or post.get("date")
+                if is_post_too_old(raw_date):
+                    skipped_old += 1
                     continue
 
                 title = clean_text(post.get("title", {}).get("rendered", ""))
@@ -203,6 +519,9 @@ def scrape_wp_site(site_name, base_url, posted_set):
                     continue
 
                 desc = clean_description(post.get("excerpt", {}).get("rendered", ""), title)
+                if is_wp_post_expired(post, title, desc):
+                    skipped_expired += 1
+                    continue
 
                 image_url = None
                 media = post.get("_embedded", {}).get("wp:featuredmedia")
@@ -219,6 +538,11 @@ def scrape_wp_site(site_name, base_url, posted_set):
                         )
                     except Exception:
                         continue
+                    if is_marked_expired(title, desc):
+                        skipped_expired += 1
+                        continue
+
+                category = extract_wp_category(post)
 
                 if udemy_url and slug not in posted_set:
                     courses.append({
@@ -228,8 +552,11 @@ def scrape_wp_site(site_name, base_url, posted_set):
                         "slug": slug,
                         "post_url": post_url,
                         "image": image_url,
+                        "category": category,
                         "source": site_name,
                     })
+            if skipped_old or skipped_expired:
+                log(f" -> Filtered out: old={skipped_old}, expired={skipped_expired}")
             return courses
         else:
             log(f" -> WP API returned HTTP {r.status_code}, switching to HTML...")
@@ -266,8 +593,14 @@ def scrape_wp_site(site_name, base_url, posted_set):
 
         log(f" -> HTML found {len(post_links)} candidate links")
         for title, post_url in post_links:
+            if is_marked_expired(title):
+                continue
             try:
                 udemy_url, slug, image_url, desc = extract_from_detail_page(post_url, title=title)
+                if is_marked_expired(title, desc):
+                    continue
+                category = extract_wp_category(post)
+
                 if udemy_url and slug not in posted_set:
                     courses.append({
                         "title": title,
@@ -276,6 +609,7 @@ def scrape_wp_site(site_name, base_url, posted_set):
                         "slug": slug,
                         "post_url": post_url,
                         "image": image_url,
+                        "category": category,
                         "source": site_name,
                     })
             except Exception:
@@ -294,24 +628,69 @@ def scrape_real_discount(posted_set):
     log("[Real.Discount] Fetching courses...")
 
     api_urls = [
-        f"https://cdn.real.discount/api/courses?page=1&limit={MAX_ITEMS_PER_SOURCE}&sortBy=sale_start",
-        f"https://www.real.discount/api-web/all-courses/?store=Udemy&page=1&per_page={MAX_ITEMS_PER_SOURCE}&orderby=date&free=1",
+        f"https://cdn.real.discount/api/courses?page=1&limit={MAX_ITEMS_PER_SOURCE}&sortBy=sale_start&store=Udemy&free=1",
     ]
     for api_url in api_urls:
         try:
             r = fetch(api_url)
             if r.status_code != 200:
+                log(f" -> API returned HTTP {r.status_code}")
                 continue
             data = r.json()
             items = data.get("items") or data.get("results") or (data if isinstance(data, list) else [])
             if not items:
                 continue
+            skipped_filtered = 0
+            skipped_old = 0
+            skipped_expired = 0
             log(f" -> API returned {len(items)} items")
             for item in items:
                 if not isinstance(item, dict):
                     continue
-                if item.get("sale_price", 0) not in (0, 0.0, "0", None):
+
+                store = str(item.get("store") or "").strip().lower()
+                if store and store != "udemy":
+                    skipped_filtered += 1
                     continue
+
+                if not is_free_price(item.get("sale_price")):
+                    skipped_filtered += 1
+                    continue
+
+                if any(is_truthy_flag(item.get(k)) for k in ("isexpired", "is_expired", "expired")):
+                    skipped_expired += 1
+                    continue
+
+                end_date = (
+                    item.get("sale_end")
+                    or item.get("expiration")
+                    or item.get("expires_at")
+                    or item.get("end_date")
+                )
+                if is_past_expiration(end_date):
+                    skipped_expired += 1
+                    continue
+
+                remain = next(
+                    (
+                        item.get(k)
+                        for k in ("remain", "remaining", "remaining_uses", "uses_left")
+                        if item.get(k) not in (None, "")
+                    ),
+                    None,
+                )
+                if remain is not None:
+                    try:
+                        if float(remain) <= 0:
+                            skipped_expired += 1
+                            continue
+                    except (TypeError, ValueError):
+                        pass
+
+                if is_post_too_old(item.get("sale_start")):
+                    skipped_old += 1
+                    continue
+
                 title = clean_text(item.get("name") or item.get("title") or "")
                 raw_url = item.get("url") or item.get("course_url") or ""
                 udemy_url, slug = extract_clean_udemy_url(raw_url)
@@ -325,6 +704,9 @@ def scrape_real_discount(posted_set):
                     or ""
                 )
                 desc = clean_description(raw_desc, title)
+                if is_marked_expired(title, desc):
+                    skipped_expired += 1
+                    continue
 
                 courses.append({
                     "title": title,
@@ -333,11 +715,21 @@ def scrape_real_discount(posted_set):
                     "slug": slug,
                     "post_url": raw_url,
                     "image": item.get("image"),
+                    "category": clean_text(item.get("category") or ""),
+                    "subcategory": clean_text(item.get("subcategory") or ""),
+                    "original_price": format_original_price(item.get("price")),
+                    "language": clean_text(item.get("language") or ""),
                     "source": "Real.Discount",
                 })
+            if skipped_filtered or skipped_old or skipped_expired:
+                log(
+                    f" -> Filtered out: non_udemy/paid={skipped_filtered}, "
+                    f"old={skipped_old}, expired={skipped_expired}"
+                )
             if courses:
                 return courses
-        except Exception:
+        except Exception as e:
+            log(f" -> API error: {e}")
             continue
 
     log(" -> API unavailable, trying HTML...")
@@ -369,8 +761,12 @@ def scrape_real_discount(posted_set):
 
             log(f" -> HTML found {len(offer_links)} offers")
             for title, offer_url in offer_links:
+                if is_marked_expired(title):
+                    continue
                 try:
                     udemy_url, slug, image_url, desc = extract_from_detail_page(offer_url, title=title)
+                    if is_marked_expired(title, desc):
+                        continue
                     if udemy_url and slug not in posted_set:
                         courses.append({
                             "title": title,
@@ -393,28 +789,36 @@ def scrape_real_discount(posted_set):
 
 
 # =========================================================
-# TELEGRAM POST DESIGN & SMART SILENT DELIVERY
+# TELEGRAM POST DESIGN & SMART SILENT DELIVERY (SEO-Optimized)
 # =========================================================
-def send_to_telegram(title, udemy_url, image_url=None, description="", silent=False):
+def build_telegram_caption(
+    title,
+    udemy_url,
+    description="",
+    category="",
+    subcategory="",
+    original_price="",
+    language="",
+):
     safe_title = html.escape(trim_text(title, 140))
 
     qs = parse_qs(urlparse(udemy_url).query)
     coupon_code = next((v[0] for k, v in qs.items() if k.lower() == "couponcode" and v), "")
 
-    clean_desc = trim_text(description, 155)
-    if clean_desc:
-        quote_box = f"<blockquote>{html.escape(clean_desc)}</blockquote>"
-    else:
-        quote_box = (
-            "<blockquote>✅ 100% Off Verified Coupon  •  "
-            "Lifetime Access  •  Certificate Included</blockquote>"
-        )
+    meta_lines = []
+    if category:
+        cat_label = f"{category} • {subcategory}" if subcategory and subcategory.lower() != category.lower() else category
+        meta_lines.append(f"📚 <b>Category:</b> {html.escape(trim_text(cat_label, 60))}")
+    if original_price:
+        meta_lines.append(f"💰 <b>Price:</b> <s>{html.escape(original_price)}</s> → <b>FREE</b>")
+    if language and language.lower() != "english":
+        meta_lines.append(f"🌐 <b>Language:</b> {html.escape(language)}")
+    if coupon_code:
+        meta_lines.append(f"🏷 <b>Coupon:</b> <code>{html.escape(coupon_code)}</code> <i>(tap to copy)</i>")
+    meta_lines.append("⏳ <b>Status:</b> Limited Enrollments")
+    meta_block = "\n".join(meta_lines)
 
-    coupon_line = (
-        f"🏷 <b>Coupon:</b> <code>{html.escape(coupon_code)}</code> <i>(tap to copy)</i>\n"
-        if coupon_code
-        else ""
-    )
+    hashtags = build_hashtags(title, category=category, subcategory=subcategory)
 
     channel_link = f"https://t.me/{CHANNEL_ID.lstrip('@')}" if CHANNEL_ID.startswith("@") else ""
     footer = (
@@ -423,20 +827,63 @@ def send_to_telegram(title, udemy_url, image_url=None, description="", silent=Fa
         else f"<i>via</i> <b>{html.escape(BRAND_NAME)}</b>"
     )
 
-    caption = (
-        f"⚡ <b>FREE UDEMY DEAL</b>  •  <code>100% OFF</code>\n\n"
-        f"<b>{safe_title}</b>\n\n"
-        f"{quote_box}\n\n"
-        f"{coupon_line}"
-        f"⏳ <b>Status:</b> Limited Enrollments\n\n"
-        f"{footer}"
+    def render(desc_text):
+        if desc_text:
+            quote_box = f"<blockquote>{html.escape(desc_text)}</blockquote>"
+        else:
+            quote_box = (
+                "<blockquote>✅ 100% Off Free Udemy Coupon  •  "
+                "Lifetime Access  •  Certificate Included</blockquote>"
+            )
+        return (
+            f"⚡ <b>FREE UDEMY COURSE</b>  •  <code>100% OFF</code>\n\n"
+            f"<b>{safe_title}</b>\n\n"
+            f"{quote_box}\n\n"
+            f"{meta_block}\n\n"
+            f"{hashtags}\n\n"
+            f"{footer}"
+        )
+
+    desc_limit = 180
+    caption = render(trim_text(description, desc_limit))
+    while caption_plain_length(caption) > TELEGRAM_CAPTION_LIMIT and desc_limit > 40:
+        desc_limit -= 30
+        caption = render(trim_text(description, desc_limit))
+    if caption_plain_length(caption) > TELEGRAM_CAPTION_LIMIT:
+        caption = render("")
+
+    return caption, channel_link
+
+
+def send_to_telegram(
+    title,
+    udemy_url,
+    image_url=None,
+    description="",
+    silent=False,
+    category="",
+    subcategory="",
+    original_price="",
+    language="",
+):
+    caption, channel_link = build_telegram_caption(
+        title=title,
+        udemy_url=udemy_url,
+        description=description,
+        category=category,
+        subcategory=subcategory,
+        original_price=original_price,
+        language=language,
     )
 
     buttons = [
         [{"text": "🚀 Claim Free Course", "url": udemy_url}]
     ]
     if channel_link:
-        share_text = f"⚡ Free Udemy Course: {trim_text(title, 80)}\nGrab it before the coupon expires!"
+        share_text = (
+            f"⚡ Free Udemy Course (100% OFF): {trim_text(title, 80)}\n"
+            f"Grab this coupon before it expires!"
+        )
         share_url = f"https://t.me/share/url?url={quote(channel_link)}&text={quote(share_text)}"
         buttons.append([
             {"text": "📤 Share Deal", "url": share_url},
@@ -514,6 +961,10 @@ def main():
                     c.get("image"),
                     c.get("desc", ""),
                     silent=is_silent,
+                    category=c.get("category", ""),
+                    subcategory=c.get("subcategory", ""),
+                    original_price=c.get("original_price", ""),
+                    language=c.get("language", ""),
                 )
                 mode = "SILENT" if is_silent else "NOTIFY"
                 log(f" -> POSTED [{mode}] ({c['source']}): {c['title']}")
