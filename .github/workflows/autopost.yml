@@ -32,6 +32,8 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python -u bot.py
 
       - name: Save posted history
@@ -41,3 +43,19 @@ jobs:
           git add posted.json
           git diff --staged --quiet || git commit -m "Update posted courses"
           git push
+
+      - name: Send Telegram Admin Alert on Workflow Failure
+        if: failure()
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -n "$BOT_TOKEN" ] && [ -n "$ADMIN_CHAT_ID" ] && [ ! -f /tmp/.admin_alert_sent ]; then
+            MSG=$(printf '⚠️ Udemy Deals Hub Workflow Failed\n\nA step failed in GitHub Actions.\n🔗 %s' "$GITHUB_RUN_URL")
+            curl -fsS -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=$ADMIN_CHAT_ID" \
+              --data-urlencode "text=$MSG" \
+              --data-urlencode "disable_web_page_preview=true" \
+              -o /dev/null || echo "Admin DM alert request failed"
+          fi

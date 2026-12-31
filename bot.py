@@ -16,6 +16,11 @@ import requests
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 CHANNEL_ID = os.environ["CHANNEL_ID"].strip()
 
+# Telegram Admin DM error alerts (optional — GitHub Secret එකෙන් set කරන්න)
+ADMIN_CHAT_ID = os.environ.get("ADMIN_CHAT_ID", "").strip()
+GITHUB_RUN_URL = os.environ.get("GITHUB_RUN_URL", "").strip()
+ADMIN_ALERT_MARKER = "/tmp/.admin_alert_sent"
+
 BRAND_NAME = "Udemy Deals Hub"  # පෝස්ට් එකේ යටින් පේන Brand නම
 POSTED_FILE = "posted.json"
 MAX_POSTS_PER_RUN = 5           # එක run එකකදී යවන උපරිම පෝස්ට් ගණන (anti-spam)
@@ -24,7 +29,10 @@ MAX_ITEMS_PER_SOURCE = 15       # එක සයිට් එකකින් chec
 MAX_POST_AGE_HOURS = 24         # මේ පැය ගණනට වඩා පරණ කෝස් skip කරනවා (expired chance අඩු කරන්න)
 MAX_HASHTAGS = 6                # Telegram SEO hashtag සීමාව (spam නොවෙන්න)
 TELEGRAM_CAPTION_LIMIT = 1024   # Telegram sendPhoto caption උපරිම අක්ෂර ගණන
+MAX_ALERT_ERRORS = 10           # එක Admin DM alert එකක දාන උපරිම errors ගණන
 TIMEOUT = 12
+
+RUN_ERRORS = []
 
 GENERIC_CATEGORY_SLUGS = {
     "uncategorized",
@@ -383,6 +391,70 @@ def build_hashtags(title, category="", subcategory="", max_tags=MAX_HASHTAGS):
     return " ".join(f"#{t}" for t in tags[:max_tags])
 
 
+def sanitize_secret(text):
+    """Logs සහ Admin DM alerts වල BOT_TOKEN leak වීම වළක්වනවා."""
+    msg = str(text or "")
+    if BOT_TOKEN:
+        msg = msg.replace(BOT_TOKEN, "***")
+    return msg
+
+
+def record_error(msg):
+    clean = re.sub(r"\s+", " ", sanitize_secret(msg)).strip()
+    if len(clean) > 200:
+        clean = clean[:197] + "..."
+    RUN_ERRORS.append(clean)
+
+
+def build_error_alert_html(errors, sent_count=0):
+    lines = [f"⚠️ <b>{html.escape(BRAND_NAME)} Bot Alert</b>", ""]
+    shown = errors[:MAX_ALERT_ERRORS]
+    for i, err in enumerate(shown, 1):
+        lines.append(f"{i}. {html.escape(err)}")
+    extra = len(errors) - len(shown)
+    if extra > 0:
+        lines.append(f"<i>...and {extra} more error(s)</i>")
+    lines.append("")
+    lines.append(f"<i>Posted in this run: {sent_count}</i>")
+    if GITHUB_RUN_URL:
+        safe_url = html.escape(GITHUB_RUN_URL, quote=True)
+        lines.append(f'🔗 <a href="{safe_url}">View GitHub Actions Log</a>')
+    msg = "\n".join(lines)
+    if len(msg) > 3900:
+        msg = msg[:3897] + "..."
+    return msg
+
+
+def send_admin_alert(message_html):
+    """Telegram BOT_TOKEN එකෙන්ම Admin ගේ personal DM එකට error alert එක යවනවා."""
+    if not ADMIN_CHAT_ID:
+        return False
+    try:
+        r = requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+            json={
+                "chat_id": ADMIN_CHAT_ID,
+                "text": message_html,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            },
+            timeout=15,
+        )
+        if r.ok:
+            log(" -> Admin DM alert sent")
+            try:
+                with open(ADMIN_ALERT_MARKER, "w", encoding="utf-8") as f:
+                    f.write("sent\n")
+            except OSError:
+                pass
+            return True
+        log(f" -> Admin DM alert failed (HTTP {r.status_code})")
+        return False
+    except Exception as e:
+        log(f" -> Admin DM alert error: {sanitize_secret(e)}")
+        return False
+
+
 def caption_plain_length(html_caption):
     """HTML tags අයින් කරලා unescape කරපු Telegram caption අක්ෂර ගණන."""
     plain = re.sub(r"<[^>]+>", "", html_caption)
@@ -497,6 +569,7 @@ def scrape_wp_site(site_name, base_url, posted_set):
     log(f"[{site_name}] Fetching posts...")
 
     api_url = f"{base_url}/wp-json/wp/v2/posts?per_page={MAX_ITEMS_PER_SOURCE}&_embed"
+    api_error = ""
     try:
         r = fetch(api_url)
         if r.status_code == 200 and r.text.strip().startswith("["):
@@ -559,14 +632,18 @@ def scrape_wp_site(site_name, base_url, posted_set):
                 log(f" -> Filtered out: old={skipped_old}, expired={skipped_expired}")
             return courses
         else:
-            log(f" -> WP API returned HTTP {r.status_code}, switching to HTML...")
+            api_error = f"WP API HTTP {r.status_code}"
+            log(f" -> {api_error}, switching to HTML...")
     except Exception as e:
-        log(f" -> WP API error ({e}), switching to HTML...")
+        api_error = f"WP API error: {e}"
+        log(f" -> {api_error}, switching to HTML...")
 
     try:
         r = fetch(base_url + "/")
         if r.status_code != 200:
+            err_msg = f"[{site_name}] {api_error} | HTML HTTP {r.status_code}" if api_error else f"[{site_name}] HTML HTTP {r.status_code}"
             log(f" -> HTML failed (HTTP {r.status_code})")
+            record_error(err_msg)
             return courses
 
         soup = BeautifulSoup(r.text, "html.parser")
@@ -599,8 +676,6 @@ def scrape_wp_site(site_name, base_url, posted_set):
                 udemy_url, slug, image_url, desc = extract_from_detail_page(post_url, title=title)
                 if is_marked_expired(title, desc):
                     continue
-                category = extract_wp_category(post)
-
                 if udemy_url and slug not in posted_set:
                     courses.append({
                         "title": title,
@@ -609,13 +684,15 @@ def scrape_wp_site(site_name, base_url, posted_set):
                         "slug": slug,
                         "post_url": post_url,
                         "image": image_url,
-                        "category": category,
+                        "category": "",
                         "source": site_name,
                     })
             except Exception:
                 continue
     except Exception as e:
+        err_msg = f"[{site_name}] {api_error} | HTML error: {e}" if api_error else f"[{site_name}] HTML error: {e}"
         log(f" -> HTML error: {e}")
+        record_error(err_msg)
 
     return courses
 
@@ -630,16 +707,21 @@ def scrape_real_discount(posted_set):
     api_urls = [
         f"https://cdn.real.discount/api/courses?page=1&limit={MAX_ITEMS_PER_SOURCE}&sortBy=sale_start&store=Udemy&free=1",
     ]
+    api_error = ""
+    api_succeeded = False
     for api_url in api_urls:
         try:
             r = fetch(api_url)
             if r.status_code != 200:
-                log(f" -> API returned HTTP {r.status_code}")
+                api_error = f"API HTTP {r.status_code}"
+                log(f" -> {api_error}")
                 continue
             data = r.json()
             items = data.get("items") or data.get("results") or (data if isinstance(data, list) else [])
             if not items:
+                api_error = "API returned empty items"
                 continue
+            api_succeeded = True
             skipped_filtered = 0
             skipped_old = 0
             skipped_expired = 0
@@ -728,15 +810,21 @@ def scrape_real_discount(posted_set):
                 )
             if courses:
                 return courses
+            # API හරියට 200 return වුණා (ඔක්කොම already posted / filtered), error එකක් නෙවෙයි
+            if api_succeeded:
+                return courses
         except Exception as e:
-            log(f" -> API error: {e}")
+            api_error = f"API error: {e}"
+            log(f" -> {api_error}")
             continue
 
     log(" -> API unavailable, trying HTML...")
+    html_errors = []
     for page_url in ("https://www.real.discount/udemy-coupon-code/", "https://www.real.discount/"):
         try:
             r = fetch(page_url)
             if r.status_code != 200:
+                html_errors.append(f"HTML HTTP {r.status_code}")
                 log(f" -> HTML ({page_url}) HTTP {r.status_code}")
                 continue
 
@@ -783,7 +871,12 @@ def scrape_real_discount(posted_set):
             if courses:
                 break
         except Exception as e:
+            html_errors.append(f"HTML error: {e}")
             log(f" -> HTML error: {e}")
+
+    if api_error and not courses:
+        detail = f"{api_error} | {'; '.join(html_errors)}" if html_errors else f"{api_error} | HTML returned 0 courses"
+        record_error(f"[Real.Discount] {detail}")
 
     return courses
 
@@ -934,54 +1027,63 @@ def main():
     posted_set = set(posted)
     sent_count = 0
 
-    sources = [
-        lambda: scrape_wp_site("StudyBullet", "https://studybullet.com", posted_set),
-        lambda: scrape_wp_site("CouponScorpion", "https://couponscorpion.com", posted_set),
-        lambda: scrape_real_discount(posted_set),
-    ]
+    try:
+        sources = [
+            lambda: scrape_wp_site("StudyBullet", "https://studybullet.com", posted_set),
+            lambda: scrape_wp_site("CouponScorpion", "https://couponscorpion.com", posted_set),
+            lambda: scrape_real_discount(posted_set),
+        ]
 
-    for get_courses in sources:
-        if sent_count >= MAX_POSTS_PER_RUN:
-            break
-
-        courses = get_courses()
-        for c in courses:
+        for get_courses in sources:
             if sent_count >= MAX_POSTS_PER_RUN:
                 break
 
-            if c["slug"] in posted_set:
-                continue
+            courses = get_courses()
+            for c in courses:
+                if sent_count >= MAX_POSTS_PER_RUN:
+                    break
 
-            is_silent = sent_count > 0  # පළවෙනි පෝස්ට් එක විතරක් සද්දෙත් එක්ක, අනිත් ටික silent
+                if c["slug"] in posted_set:
+                    continue
 
-            try:
-                send_to_telegram(
-                    c["title"],
-                    c["udemy_url"],
-                    c.get("image"),
-                    c.get("desc", ""),
-                    silent=is_silent,
-                    category=c.get("category", ""),
-                    subcategory=c.get("subcategory", ""),
-                    original_price=c.get("original_price", ""),
-                    language=c.get("language", ""),
-                )
-                mode = "SILENT" if is_silent else "NOTIFY"
-                log(f" -> POSTED [{mode}] ({c['source']}): {c['title']}")
+                is_silent = sent_count > 0  # පළවෙනි පෝස්ට් එක විතරක් සද්දෙත් එක්ක, අනිත් ටික silent
 
-                posted.append(c["slug"])
-                posted_set.add(c["slug"])
-                if c.get("post_url"):
-                    posted.append(c["post_url"])
-                    posted_set.add(c["post_url"])
+                try:
+                    send_to_telegram(
+                        c["title"],
+                        c["udemy_url"],
+                        c.get("image"),
+                        c.get("desc", ""),
+                        silent=is_silent,
+                        category=c.get("category", ""),
+                        subcategory=c.get("subcategory", ""),
+                        original_price=c.get("original_price", ""),
+                        language=c.get("language", ""),
+                    )
+                    mode = "SILENT" if is_silent else "NOTIFY"
+                    log(f" -> POSTED [{mode}] ({c['source']}): {c['title']}")
 
-                sent_count += 1
-                time.sleep(POST_DELAY_SECONDS)
-            except Exception as e:
-                log(f" -> Telegram Error on '{c['title']}': {e}")
+                    posted.append(c["slug"])
+                    posted_set.add(c["slug"])
+                    if c.get("post_url"):
+                        posted.append(c["post_url"])
+                        posted_set.add(c["post_url"])
 
-    save_posted(posted)
-    log(f"Run finished. Total posted: {sent_count}")
+                    sent_count += 1
+                    time.sleep(POST_DELAY_SECONDS)
+                except Exception as e:
+                    safe_err = sanitize_secret(e)
+                    log(f" -> Telegram Error on '{c['title']}': {safe_err}")
+                    record_error(f"[Telegram] {trim_text(c['title'], 55)} - {safe_err}")
+
+        save_posted(posted)
+        log(f"Run finished. Total posted: {sent_count}")
+    except Exception as e:
+        record_error(f"[Crash] {type(e).__name__}: {e}")
+        raise
+    finally:
+        if RUN_ERRORS:
+            send_admin_alert(build_error_alert_html(RUN_ERRORS, sent_count=sent_count))
 
 
 if __name__ == "__main__":
